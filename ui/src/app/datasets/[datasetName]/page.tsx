@@ -16,6 +16,9 @@ import AutoCaptionButton from '@/components/AutoCaptionButton';
 import DatasetActionBar from '@/components/DatasetActionBar';
 import CaptionMonitor from '@/components/CaptionMonitor';
 import { CreatableSelectInput } from '@/components/formInputs';
+import { datasetSortOptions, DatasetSortOrder, isDatasetSortOrder } from '@/utils/datasetSort';
+
+const SORT_STORAGE_KEY = 'dataset-sort-order';
 
 export default function DatasetPage({ params }: { params: { datasetName: string } }) {
   const [imgList, setImgList] = useState<{ img_path: string }[]>([]);
@@ -30,16 +33,20 @@ export default function DatasetPage({ params }: { params: { datasetName: string 
   const [scrollParent, setScrollParent] = useState<HTMLDivElement | null>(null);
   const [captionBarHeight, setCaptionBarHeight] = useState(0);
   const scrollParentCallback = useCallback((el: HTMLDivElement | null) => setScrollParent(el), []);
-  const isRefreshingRef = useRef(false);
+  const [sortOrder, setSortOrder] = useState<DatasetSortOrder | null>(null);
+  const sortOrderRef = useRef<DatasetSortOrder>('name-asc');
+  const imageRequestRef = useRef<AbortController | null>(null);
 
-  const refreshImageList = (dbName: string) => {
-    // Only allow one listImages request in flight at a time.
-    if (isRefreshingRef.current) return;
-    isRefreshingRef.current = true;
+  const refreshImageList = useCallback((dbName: string) => {
+    // A new sort or refresh supersedes the previous request.
+    imageRequestRef.current?.abort();
+    const controller = new AbortController();
+    imageRequestRef.current = controller;
     setStatus('loading');
     apiClient
-      .post('/api/datasets/listImages', { datasetName: dbName })
+      .post('/api/datasets/listImages', { datasetName: dbName, sort: sortOrderRef.current }, { signal: controller.signal })
       .then((res: any) => {
+        if (controller.signal.aborted) return;
         const data = res.data;
         // Server sends a shared root (with trailing OS separator) + each file's sub-path to
         // keep the payload small. Plain concat rebuilds the native absolute path on any OS.
@@ -49,22 +56,45 @@ export default function DatasetPage({ params }: { params: { datasetName: string 
         setStatus('success');
       })
       .catch(error => {
+        if (controller.signal.aborted) return;
         console.error('Error fetching images:', error);
         setStatus('error');
-      })
-      .finally(() => {
-        isRefreshingRef.current = false;
       });
-  };
+  }, []);
   useOpenImagesModalOnDrag(datasetName, () => refreshImageList(datasetName));
 
   const imgPaths = useMemo(() => imgList.map(img => img.img_path), [imgList]);
 
   useEffect(() => {
-    if (datasetName) {
+    let savedSort: DatasetSortOrder = 'name-asc';
+    try {
+      const value = localStorage.getItem(SORT_STORAGE_KEY);
+      if (isDatasetSortOrder(value)) savedSort = value;
+    } catch {
+      // Sorting still works if browser storage is unavailable.
+    }
+    sortOrderRef.current = savedSort;
+    setSortOrder(savedSort);
+  }, []);
+
+  useEffect(() => {
+    if (datasetName && sortOrder) {
       refreshImageList(datasetName);
     }
-  }, [datasetName]);
+    return () => imageRequestRef.current?.abort();
+  }, [datasetName, sortOrder, refreshImageList]);
+
+  const changeSortOrder = (value: string) => {
+    if (!isDatasetSortOrder(value)) return;
+    sortOrderRef.current = value;
+    setSortOrder(value);
+    scrollParent?.scrollTo({ top: 0 });
+    try {
+      localStorage.setItem(SORT_STORAGE_KEY, value);
+    } catch {
+      // Keep the selected order for this visit even without browser storage.
+    }
+  };
 
   const PageInfoContent = useMemo(() => {
     let icon = null;
@@ -167,6 +197,19 @@ export default function DatasetPage({ params }: { params: { datasetName: string 
         className="transition-[bottom] duration-300"
         style={{ bottom: `${captionBarHeight}px` }}
       >
+        <div className="flex flex-wrap items-center justify-end gap-2 mb-4">
+          <label htmlFor="dataset-sort" className="text-sm text-gray-400">Sort by</label>
+          <select
+            id="dataset-sort"
+            value={sortOrder ?? 'name-asc'}
+            onChange={event => changeSortOrder(event.target.value)}
+            className="bg-gray-800 text-gray-100 border border-gray-700 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            {datasetSortOptions.map(option => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+        </div>
         {PageInfoContent}
         {status === 'success' && imgList.length > 0 && scrollParent && (
           <VirtuosoGrid

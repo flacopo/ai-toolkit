@@ -4,6 +4,7 @@ import path from 'path';
 import zlib from 'zlib';
 import { promisify } from 'util';
 import { getDatasetsRoot } from '@/server/settings';
+import { isDatasetSortOrder } from '@/utils/datasetSort';
 
 const brotliCompress = promisify(zlib.brotliCompress);
 const gzipCompress = promisify(zlib.gzip);
@@ -11,7 +12,10 @@ const gzipCompress = promisify(zlib.gzip);
 export async function POST(request: Request) {
   const datasetsPath = await getDatasetsRoot();
   const body = await request.json();
-  const { datasetName } = body;
+  const { datasetName, sort = 'name-asc' } = body;
+  if (!isDatasetSortOrder(sort)) {
+    return NextResponse.json({ error: 'Invalid sort order' }, { status: 400 });
+  }
   if (typeof datasetName !== 'string' || datasetName.trim() === '') {
     return NextResponse.json({ error: 'Invalid dataset name' }, { status: 400 });
   }
@@ -33,7 +37,29 @@ export async function POST(request: Request) {
     const imageFiles = await findImagesRecursively(datasetFolder);
 
     // Sort server-side so the client doesn't have to sort large lists
-    imageFiles.sort((a, b) => a.localeCompare(b));
+    if (sort === 'newest' || sort === 'oldest') {
+      const addedTimes = new Map<string, number>();
+      // Bound filesystem concurrency for large datasets. Name sorting needs no stats.
+      for (let offset = 0; offset < imageFiles.length; offset += 64) {
+        await Promise.all(imageFiles.slice(offset, offset + 64).map(async imagePath => {
+          try {
+            const stat = await fs.promises.stat(imagePath);
+            // Some filesystems don't expose creation time; fall back to media mtime.
+            addedTimes.set(imagePath, stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs);
+          } catch (error) {
+            // A file can be deleted while the directory is being listed.
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          }
+        }));
+      }
+      const direction = sort === 'newest' ? -1 : 1;
+      imageFiles.sort((a, b) =>
+        direction * ((addedTimes.get(a) ?? 0) - (addedTimes.get(b) ?? 0)) || a.localeCompare(b),
+      );
+    } else {
+      const direction = sort === 'name-desc' ? -1 : 1;
+      imageFiles.sort((a, b) => direction * a.localeCompare(b));
+    }
 
     // Send a single shared root plus each file's sub-path, rather than repeating the full
     // absolute path (and an "img_path" key) on every entry. The root carries the trailing
