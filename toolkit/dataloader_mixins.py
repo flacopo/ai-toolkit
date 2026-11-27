@@ -2485,6 +2485,12 @@ class TextEmbeddingCachingMixin:
             super().__init__(**kwargs)
         self.is_caching_text_embeddings = self.dataset_config.cache_text_embeddings
 
+    # no autograd while caching: with gradient checkpointing on, transformers'
+    # enable_input_require_grads hook makes the embedding output require grad, so
+    # every TE forward would record a full backward graph (quanto also saves the
+    # dequantized weights per layer). At TEXT_EMBED_CACHE_BATCH prompts that
+    # overflows VRAM and Windows spills to system memory.
+    @torch.no_grad()
     def cache_text_embeddings(self: 'AiToolkitDataset'):
         with accelerator.main_process_first():
             print_acc(f"Caching text_embeddings for {self.dataset_path}")
